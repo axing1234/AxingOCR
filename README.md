@@ -2,9 +2,29 @@
 
 **在 Windows 上把截图、扫描件和 PDF 变成可以编辑、翻译和汇总的文字。** 安装好对应模型后，文字识别和中英互译都可以在本机离线完成，无需申请 API Key。
 
-[**下载最新版在线安装包**](https://github.com/axing1234/AxingOCR/releases/latest) · [反馈问题](https://github.com/axing1234/AxingOCR/issues) · [作者网站](https://a-xing.top/)
+[**下载最新版在线安装包**](https://github.com/axing1234/AxingOCR/releases/latest) · [查看 Python 源码](doc_validator_local.py) · [从源码运行](#从源码运行) · [反馈问题](https://github.com/axing1234/AxingOCR/issues) · [作者网站](https://a-xing.top/)
 
 Windows 10 / 11 x64 · 安装器约 1.18 MB · 默认组件需联网下载约 473 MB
+
+## 效果演示
+
+### 从采购单图片到可编辑表格
+
+![阿幸 OCR 实机演示，依次显示导入图片、文字校对、表格提取和深色模式](docs/workflow.gif)
+
+[下载示例原图](docs/sample.png) · [查看识别结果大图](docs/ocr.png)
+
+1. 导入采购明细表，选择 **本地 OCR**，点击 **开始处理**。对照绿色识别框，核对右侧文字中的数量和金额。
+2. 切换到 **表格识别**，点击 **提取表格**。这张样例识别出了 4 行、3 列，标题横跨 3 列。
+3. 双击单元格即可修改内容。核对打印机数量为 12、金额为 3000 后，点击 **导出 Excel**。
+
+动图由下方 Python 源码的实际运行画面组成，省略了模型加载和处理等待时间。
+
+### 离线翻译英文通知
+
+选择 **本地中英互译**，粘贴英文或选中识别文字，点击 **开始翻译**。下图使用本机英译中模型，未调用云端服务。
+
+![英文会议通知和本地模型生成的中文译文并排显示](docs/translation.png)
 
 ## 可以用它做什么？
 
@@ -19,7 +39,7 @@ Windows 10 / 11 x64 · 安装器约 1.18 MB · 默认组件需联网下载约 47
 
 ## 安装与首次使用
 
-1. 打开 [最新发布页](https://github.com/axing1234/AxingOCR/releases/latest)，在 **Assets** 中下载 **阿幸OCR-在线安装.exe**。GitHub 自动生成的 Source code 压缩包只包含仓库内容，不能用来安装应用。
+1. 打开 [最新发布页](https://github.com/axing1234/AxingOCR/releases/latest)，在 **Assets** 中下载 **阿幸OCR-在线安装.exe**。GitHub 自动生成的 Source code 对应发布标签。当时还没有提交 Python 源码，请从 [main 分支](https://github.com/axing1234/AxingOCR/tree/main) 获取当前代码。
 2. 运行安装器，点 **浏览** 选择位置，或直接填写一个新的空目录。建议预留 2 GB 空间，无需预装 Python。
 3. 选择需要的模型，点击 **开始安装**。安装器会联网下载并校验文件。网络中断后可重试，已完整下载且校验通过的文件会复用。
 4. 启动后先用一张截图试试。需要更换或补充模型时，打开 **设置 → 模型管理**。
@@ -51,6 +71,26 @@ Windows 10 / 11 x64 · 安装器约 1.18 MB · 默认组件需联网下载约 47
 - **使用云端 AI 时**，相应文字或图片会发送到你选择的服务。请先确认资料允许上传，并留意服务商的费用和数据政策。
 - 金额、日期、合同条款和复杂表格建议对照原件复核。反馈问题时请附上系统版本、操作步骤和脱敏样例，切勿上传密钥或私人文件。
 
+## 从源码运行
+
+[doc_validator_local.py](doc_validator_local.py) 是单文件桌面应用。它和 v1.0.0 安装版在模型目录、下载逻辑等方面有差异。仓库不包含模型权重和安装器构建代码。
+
+在 Windows x64 上准备 Python 3.10，下载脚本后在所在文件夹打开 PowerShell。下面以 CPU 识别为例，使用独立虚拟环境。
+
+```powershell
+py -3.10 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install PySide6-Essentials Pillow requests python-docx openpyxl xlrd pywin32 "numpy==1.26.4" "paddlepaddle==2.6.2" "paddleocr==2.7.0.0" PyMuPDF
+.\.venv\Scripts\python.exe doc_validator_local.py
+```
+
+- **中文识别**　打开 **设置 → 模型管理** 下载中文模型，或选择已有的 `models` 目录。下载后可用上方采购单测试。
+- **离线翻译**　如已通过安装版下载模型，可将安装目录的 `translation` 文件夹复制到脚本旁边。按需保留 `en_zh` 和 `zh_en` 子目录，每个方向需包含 `sentencepiece.model` 和 `model` 文件夹。虚拟环境还需执行下方命令安装翻译依赖。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install "ctranslate2==4.6.0" "sentencepiece==0.2.1"
+```
+
 ## 关于项目
 
-作者 [阿幸](https://a-xing.top/)。本仓库提供使用说明和 Windows 安装版下载，未发布应用源码。
+作者 [阿幸](https://a-xing.top/) · [提交使用反馈](https://github.com/axing1234/AxingOCR/issues)
