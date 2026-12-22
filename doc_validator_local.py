@@ -47,7 +47,7 @@ class DocumentReader:
     def raw(self, image, device):
         if self.engine is None or device != self.device:
             os.environ["FLAGS_use_mkldnn"] = "0"
-            paths = [getattr(self,"folder",BASE/"models")/name for name in MODELS]
+            paths = [getattr(self,"folder",APP_DIR/"models")/name for name in MODELS]
             lang=getattr(self,"language","ch")
             if lang!="ch":
                 paths[1]=paths[1].parent/f"{lang}_PP-OCRv4_rec_infer"
@@ -59,6 +59,13 @@ class DocumentReader:
                 for p in paths:
                     shutil.copytree(p,Path(self.cache.name)/p.name)
                 paths = [Path(self.cache.name)/p.name for p in paths]
+            if os.environ.get("AXING_APP_EXE"):
+                import time
+                until=time.monotonic()+180
+                while not (BASE/"ready").exists():
+                    if time.monotonic()>until:
+                        raise RuntimeError("识别组件准备超时，请重新打开程序")
+                    time.sleep(.2)
             from paddleocr import PaddleOCR
             if device == "GPU":
                 import paddle
@@ -181,7 +188,8 @@ def request_ai(config, prompt, text, timeout=120):
 
 
 
-TRANSLATION_DIR=BASE/"translation"
+APP_DIR=Path(os.environ.get("AXING_APP_EXE",__file__)).resolve().parent
+TRANSLATION_DIR=APP_DIR/"translation"
 
 def local_translate_worker():
     import sentencepiece as sp
@@ -189,8 +197,9 @@ def local_translate_worker():
     direction,lines=json.loads(sys.stdin.buffer.read().decode("utf8"))
     if direction not in ("en_zh","zh_en"):
         raise ValueError("翻译方向有误")
-    tokenizer=sp.SentencePieceProcessor(model_file=direction+"/sentencepiece.model")
-    model=ct.Translator(direction+"/model",device="cpu",intra_threads=min(4,os.cpu_count() or 1))
+    tokenizer=sp.SentencePieceProcessor(model_proto=(TRANSLATION_DIR/direction/"sentencepiece.model").read_bytes())
+    model_folder=TRANSLATION_DIR/direction/"model"
+    model=ct.Translator(direction+"/model",files={f.name:f.read_bytes() for f in model_folder.iterdir() if f.name in ("config.json","model.bin","shared_vocabulary.json")},device="cpu",intra_threads=min(4,os.cpu_count() or 1))
     tasks=[]
     owners=[]
     parts=[[] for _ in lines]
@@ -207,7 +216,7 @@ def local_translate_worker():
     sys.stdout.buffer.write(json.dumps([sep.join(v) for v in parts]).encode())
 
 if __name__=="__main__" and sys.argv[1:]==["--local-translate"]:
-    sys.path.insert(0,str(TRANSLATION_DIR/"lib"))
+    sys.path.insert(0,str(BASE/"translation"/"lib"))
     local_translate_worker()
     raise SystemExit
 
@@ -216,8 +225,8 @@ def offline_text(text,source,target,tick):
     direction={("简体中文","英语"):"zh_en",("繁體中文","英语"):"zh_en",("英语","简体中文"):"en_zh"}.get((source,target))
     if not direction:
         raise ValueError("本地模型只支持中英互译。请调整原文和目标语言，其他语言请选择 AI 翻译。")
-    if not (TRANSLATION_DIR/direction/"model"/"model.bin").is_file():
-        raise ValueError("未找到离线模型，请将 translation 文件夹放在程序旁，或切换到 AI 翻译。")
+    if package_plan(APP_DIR/"models",direction):
+        raise ValueError("请在「设置 → 模型管理」下载对应方向的翻译模型和运行组件。")
     parts=re.split(r"(\r\n|\n|\r|\t)",text)
     jobs=[]
     for i,part in enumerate(parts):
@@ -229,7 +238,7 @@ def offline_text(text,source,target,tick):
     tick(f"正在本机翻译 {len(jobs)} 段，首次加载需要几秒")
     data=json.dumps([direction,[s for i,s in jobs]],ensure_ascii=False).encode()
     with subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),"--local-translate"],
-            cwd=TRANSLATION_DIR,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+            cwd=BASE,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
             creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)) as proc:
         try:
             while True:
@@ -1013,34 +1022,133 @@ def call_ai(config,prompt,text,timeout=120):
         time.sleep(.1)
     return result.result()
 
+
+WHEELS={"paddlepaddle": ["https://files.pythonhosted.org/packages/f7/c1/8313447bf8a24faa58de6bdb89e156e71ad3417c03f7fe511fef2d9194cc/paddlepaddle-2.6.2-cp310-cp310-win_amd64.whl", 81107691, "f7c8ac07dbf0ba5c42a8a897e9dd7aee594f68d7954961e6dcdfe53d87bc820e"], "scipy": ["https://files.pythonhosted.org/packages/d1/84/55bc4881973d3f79b479a5a2e2df61c8c9a04fcb986a213ac9c02cfb659b/scipy-1.15.3-cp310-cp310-win_amd64.whl", 41259201, "9d61e97b186a57350f6d6fd72640f9e99d5a4a2b8fbf4b9ee9a841eab327dc13"], "scikit-image": ["https://files.pythonhosted.org/packages/5f/ee/c53a009e3997dda9d285402f19226fbd17b5b3cb215da391c4ed084a1424/scikit_image-0.25.2-cp310-cp310-win_amd64.whl", 12812908, "60516257c5a2d2f74387c502aa2f15a0ef3498fbeaa749f730ab18f0a40fd054"], "ctranslate2": ["https://files.pythonhosted.org/packages/23/e3/591b46613582baea22de7308af3b10fd2188f177856282745771ff954319/ctranslate2-4.6.0-cp310-cp310-win_amd64.whl", 19466268, "f99502996361f7dc35f00b95a01e414c8d8ff75b8a58da97e378ceb5560689ae"], "sentencepiece": ["https://files.pythonhosted.org/packages/6d/33/dc5b54042050d2dda4229c3ce1f862541c99966390b6aa20f54d520d2dc2/sentencepiece-0.2.1-cp310-cp310-win_amd64.whl", 1054613, "e52144670738b4b477fade6c2a9b6af71a8d0094514c9853ac9f6fc1fcfabae7"]}
+CATALOG={'ch_PP-OCRv4_det_infer': ('https://paddleocr.bj.bcebos.com/PP-OCRv4/chinese/ch_PP-OCRv4_det_infer.tar', 4894720, '5f7217e0a89612e2f80d62f3c99a8bf5f7ae9cdc1ffd706be7dde07765627edf'), 'ch_PP-OCRv4_rec_infer': ('https://paddleocr.bj.bcebos.com/PP-OCRv4/chinese/ch_PP-OCRv4_rec_infer.tar', 10977280, '830ea228e20c2b30c4db9666066c48512f67a63f5b1a32d0d33dc9170040ce7d'), 'ch_ppocr_mobile_v2.0_cls_infer': ('https://paddleocr.bj.bcebos.com/dygraph_v2.0/ch/ch_ppocr_mobile_v2.0_cls_infer.tar', 2188800, '507352585040d035da3b1e6374694ad679a850acb0a36a8d0d47984176357717'), 'en_PP-OCRv4_rec_infer': ('https://paddleocr.bj.bcebos.com/PP-OCRv4/english/en_PP-OCRv4_rec_infer.tar', 10240000, 'd5ae153a6fbdacd5776543d3194c4258154ed6f83467d55de1cc345f7dd20322'), 'japan_PP-OCRv4_rec_infer': ('https://paddleocr.bj.bcebos.com/PP-OCRv4/multilingual/japan_PP-OCRv4_rec_infer.tar', 9973760, 'b8696d8307cf3b9094f582e4b1d2030053e9c8419b51d7c325faddd4d78c5a8a'), 'korean_PP-OCRv4_rec_infer': ('https://paddleocr.bj.bcebos.com/PP-OCRv4/multilingual/korean_PP-OCRv4_rec_infer.tar', 24381440, '431eaa7844c87b49fc5eb3dcd00b6dbbaa8c74a70556be28b4e86ab6417abd33'), 'en_zh': ('https://argos-net.com/v1/translate-en_zh-1_9.argosmodel', 70743021, '433e7c4f034d87fbe2353161e05f18646d7999452f801a4e1f0378522b9850ab'), 'zh_en': ('https://argos-net.com/v1/translate-zh_en-1_9.argosmodel', 74481402, '62e7af5a3a48b530e47b7b3e5c78c2de79073ecd815750d2bf3ab35b4a67da2d')}
+PACK_NAMES={"ch":"中文 / 中英混排","en":"英语","japan":"日语","korean":"韩语","en_zh":"英语 → 中文","zh_en":"中文 → 英语"}
+LANG_PACK={code:([*MODELS] if code=="ch" else [f"{code}_PP-OCRv4_rec_infer"]) for code in ("ch","en","japan","korean")}
+TRANSLATION_FILES=("sentencepiece.model","model/model.bin","model/config.json","model/shared_vocabulary.json")
+ENGINES={"ocr":("paddlepaddle","scipy","scikit-image"),"translation":("ctranslate2","sentencepiece")}
+ENGINE_FILES={"paddlepaddle":"paddle/base/libpaddle.pyd","scipy":"scipy/__init__.py","scikit-image":"skimage/__init__.py","ctranslate2":"ctranslate2/__init__.py","sentencepiece":"sentencepiece/__init__.py"}
+
+def engine_path(group):
+    return BASE/"Lib"/"site-packages" if group=="ocr" else BASE/"translation"/"lib"
+
+def has_engine(name):
+    group="ocr" if name in ENGINES["ocr"] else "translation"
+    if not os.environ.get("AXING_APP_EXE") and group=="ocr":
+        import importlib.util
+        return importlib.util.find_spec(ENGINE_FILES[name].split("/")[0]) is not None
+    return not (engine_path(group)/(".pending-"+name)).exists() and (engine_path(group)/ENGINE_FILES[name]).is_file()
+
+def installed(folder,code):
+    needed=TRANSLATION_FILES if code not in LANG_PACK else MODEL_FILES
+    return all((folder/code/f).is_file() and (folder/code/f).stat().st_size>0 for f in needed) if code not in LANG_PACK else all(
+        (folder/name/f).is_file() and (folder/name/f).stat().st_size>0 for name in LANG_PACK[code] for f in needed)
+
+def package_plan(folder,code):
+    group="ocr" if code in LANG_PACK else "translation"
+    items=[n for n in ENGINES[group] if not has_engine(n)]
+    if group=="translation":
+        if not installed(TRANSLATION_DIR,code):
+            items.append(code)
+    else:
+        for name in dict.fromkeys(MODELS+LANG_PACK[code]):
+            if not all((folder/name/leaf).is_file() and (folder/name/leaf).stat().st_size>0 for leaf in MODEL_FILES):
+                items.append(name)
+    return items
+
+def publish_dir(src,dest):
+    # Keep the previous directory if a partial installation needs replacing.
+    backup=None
+    if dest.exists():
+        backup=dest.with_name(dest.name+".bak-"+uuid.uuid4().hex[:8])
+        dest.rename(backup)
+    try:
+        src.rename(dest)
+    except Exception:
+        if backup:
+            backup.rename(dest)
+        raise
+
+def install_one(item,folder,tick,number):
+    import requests,zipfile,tarfile,shutil
+    group="ocr" if item in ENGINES["ocr"] else "translation"
+    target=engine_path(group) if item in WHEELS else TRANSLATION_DIR if item in ("en_zh","zh_en") else folder
+    url,size,digest=(WHEELS if item in WHEELS else CATALOG)[item]
+    target.mkdir(exist_ok=True,parents=True)
+    if shutil.disk_usage(target).free<size*5:
+        raise ValueError("可用磁盘空间不足，请清理空间后重试。")
+    with tempfile.TemporaryDirectory(prefix=".ax-download-",dir=target,ignore_cleanup_errors=True) as tmp:
+        stage=Path(tmp)
+        archive=stage/"download.bin"
+        tick(f"{number}  正在连接  {item}")
+        h=hashlib.sha256()
+        with requests.get(url,stream=True,timeout=(10,35),allow_redirects=False) as r,archive.open("wb") as out:
+            if r.status_code!=200:
+                raise ValueError(f"下载失败 HTTP {r.status_code} · {item}")
+            for data in r.iter_content(262144):
+                h.update(data)
+                out.write(data)
+                if out.tell()>size:
+                    raise ValueError("文件大小异常，已停止安装。")
+                tick(f"{number}  {item}   {out.tell()/1048576:.1f} / {size/1048576:.1f} MB   {out.tell()*100//size}%")
+        if archive.stat().st_size!=size or h.hexdigest()!=digest:
+            raise ValueError("文件完整性校验失败，已保留原有文件。")
+        tick(f"{number}  正在安装  {item}")
+        if item in WHEELS:
+            root=target
+            marker=target/(".pending-"+item)
+            marker.touch()
+            with zipfile.ZipFile(archive) as pack:
+                for entry in pack.infolist():
+                    cancelled(tick)
+                    parts=Path(entry.filename).parts
+                    if not parts or entry.is_dir() or set(parts)&{"tests","test","include","__pycache__"} or entry.filename.endswith((".cxx",".pyc")):
+                        continue
+                    path=root/entry.filename
+                    if not path.resolve().is_relative_to(root.resolve()):
+                        raise ValueError("组件路径无效")
+                    path.parent.mkdir(exist_ok=True,parents=True)
+                    with pack.open(entry) as inp,path.open("wb") as out:
+                        shutil.copyfileobj(inp,out,1048576)
+            if not (root/ENGINE_FILES[item]).is_file():
+                raise ValueError("组件文件不完整")
+            tick(f"{number}  启用组件  {item}")
+            marker.unlink()
+        elif item in ("en_zh","zh_en"):
+            with zipfile.ZipFile(archive) as pack:
+                for name in (*TRANSLATION_FILES,"README.md","metadata.json"):
+                    cancelled(tick)
+                    dest=stage/item/name
+                    dest.parent.mkdir(exist_ok=True,parents=True)
+                    with pack.open(f"translate-{item}-1_9/{name}") as inp,dest.open("wb") as out:
+                        shutil.copyfileobj(inp,out,1048576)
+            tick(f"{number}  启用翻译模型")
+            publish_dir(stage/item,target/item)
+        else:
+            (stage/item).mkdir()
+            with tarfile.open(archive,"r:*") as pack:
+                for member in pack:
+                    leaf=Path(member.name).name
+                    if member.isfile() and leaf in MODEL_FILES:
+                        payload=pack.extractfile(member).read()
+                        if item in MODELS and hashlib.sha256(payload).hexdigest()!=MODEL_HASHES[item+"/"+leaf]:
+                            raise ValueError("OCR 权重校验失败。")
+                        (stage/item/leaf).write_bytes(payload)
+            if not all((stage/item/n).is_file() for n in MODEL_FILES):
+                raise ValueError("识别模型不完整。")
+            tick(f"{number}  启用识别模型")
+            publish_dir(stage/item,target/item)
+
+def install_packages(folder,items,tick):
+    for i,name in enumerate(items,1):
+        install_one(name,folder,tick,f"{i}/{len(items)}")
+    return folder
+
 def download_language(folder,code,tick):
-    import requests,tarfile
-    if code not in ("en","japan","korean"):
-        raise ValueError("不支持的语言")
-    name=f"{code}_PP-OCRv4_rec_infer"
-    url="https://paddleocr.bj.bcebos.com/PP-OCRv4/"+("english" if code=="en" else "multilingual")+"/"+name+".tar"
-    folder=Path(folder)
-    folder.mkdir(parents=True,exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=folder) as temp,tempfile.TemporaryFile() as f:
-        with requests.get(url,stream=True,timeout=(8,40),allow_redirects=False) as resp:
-            if resp.status_code!=200:
-                raise ValueError("无法下载语言模型，请检查网络或手动安装 "+name)
-            for block in resp.iter_content(262144):
-                f.write(block)
-                if f.tell()>128*1024*1024:
-                    raise ValueError("模型包过大")
-                tick(f"下载语言模型 {f.tell()/1048576:.1f} MB")
-        f.seek(0)
-        with tarfile.open(fileobj=f,mode="r:") as tar:
-            for member in tar:
-                leaf=Path(member.name).name
-                if leaf in MODEL_FILES and member.isfile() and 0<member.size<110000000:
-                    (Path(temp)/leaf).write_bytes(tar.extractfile(member).read())
-        if not all((Path(temp)/n).is_file() for n in MODEL_FILES):
-            raise ValueError("模型包不完整")
-        (folder/name).mkdir(exist_ok=True)
-        for n in MODEL_FILES:
-            (Path(temp)/n).replace(folder/name/n)
+    return install_packages(folder,package_plan(folder,code),tick)
+
 
 
 class Reader(DocumentReader):
@@ -1066,8 +1174,8 @@ class Reader(DocumentReader):
         if self.engine is not None and (self.device!=device or self.engine.poll() is not None):
             self.close()
         if self.engine is None:
-            if not model_ok(self.folder):
-                raise ValueError("本地模型不完整，请检查「模型管理」")
+            if package_plan(self.folder,getattr(self,"language","ch")):
+                raise ValueError("请前往「设置 → 模型管理」下载 OCR 模型或补齐运行组件。")
             self.engine=subprocess.Popen([sys.executable,"-B","-u",str(Path(__file__).resolve()),"--ocr-worker",str(self.folder.resolve()),getattr(self,"language","ch")],
                 stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
@@ -1131,46 +1239,8 @@ class Reader(DocumentReader):
 
 
 
-def download_models(destination,tick):
-    """Only install known inference binaries, never extract archive paths."""
-    import requests
-    import tarfile
-    import hashlib
-    import json
-    from urllib.parse import urlparse
-    hashes=MODEL_HASHES
-    destination.mkdir(parents=True,exist_ok=True)
-    folder=Path(tempfile.mkdtemp(dir=destination,prefix="PP-OCRv4-"))
-    for i,name in enumerate(MODELS):
-        prefix="PP-OCRv4/chinese" if i<2 else "dygraph_v2.0/ch"
-        url=f"https://paddleocr.bj.bcebos.com/{prefix}/{name}.tar"
-        tick(f"下载模型 {i+1} / 3")
-        with tempfile.TemporaryFile() as f,requests.get(url,stream=True,timeout=(8,40),allow_redirects=False) as resp:
-            resp.raise_for_status()
-            if resp.status_code!=200:
-                raise ValueError("模型地址已变更，请手动选择模型目录")
-            for data in resp.iter_content(262144):
-                f.write(data)
-                if f.tell()>128*1024*1024:
-                    raise ValueError("模型包超出预期大小")
-                tick(f"下载模型 {i+1} / 3　{f.tell()/1048576:.1f} MB")
-            f.seek(0)
-            (folder/name).mkdir()
-            with tarfile.open(fileobj=f,mode="r:*") as tar:
-                for member in tar:
-                    leaf=Path(member.name).name
-                    if leaf not in MODEL_FILES or not member.isfile() or member.size>64*1024*1024:
-                        continue
-                    payload=tar.extractfile(member).read()
-                    if hashlib.sha256(payload).hexdigest()!=hashes[name+"/"+leaf]:
-                        raise ValueError("模型与随包版本不一致，已停止切换。")
-                    (folder/name/leaf).write_bytes(payload)
-    if not model_ok(folder):
-        raise ValueError("模型文件不完整")
-    return folder
 
 
-# ==================== 桌面应用与设置 ====================
 import ctypes
 import difflib
 import html
@@ -1473,7 +1543,8 @@ class BaseWindow(QMainWindow):
         self.dark = self.prefs.value("dark",False,type=bool)
         self.hot = self.prefs.value("hot",False,type=bool)
         self.items = []
-        self.reader = Reader(self.prefs.value("models",str(BASE/"models")))
+        folder=self.prefs.value("portableModels/"+hashlib.sha256(str(APP_DIR).encode()).hexdigest(),str(APP_DIR/"models"))
+        self.reader = Reader(folder if model_ok(folder) else APP_DIR/"models")
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.pool.setExpiryTimeout(-1)
@@ -1678,9 +1749,6 @@ class BaseWindow(QMainWindow):
         QCheckBox {{spacing:8px;}}
         QCheckBox::indicator {{width:15px;height:15px;border:1px solid {muted};background:{card};border-radius:4px;}}
         QCheckBox::indicator:checked {{background:{accent};border:3px solid {soft};width:11px;height:11px;}}
-        QSlider::groove:horizontal {{height:5px;background:{border};border-radius:2px;}}
-        QSlider::sub-page:horizontal {{background:{accent};border-radius:2px;}}
-        QSlider::handle:horizontal {{width:14px;margin:-5px 0;background:{accent};border-radius:7px;}}
         QCheckBox::indicator:hover {{border-color:{accent};}}
 
         QPushButton#settingRow {{background:{card};border:1px solid {border};border-radius:13px;padding:0;}}
@@ -1951,6 +2019,10 @@ class BaseWindow(QMainWindow):
             return self.msg("没有待识别文件，可在效率工具中选择重新识别")
         self.batch_mode,self.batch_scene=self.ocr_mode,self.scene
         paths=[self.items[i]["path"] for i in indices if self.items[i].get("path") and not self.items[i].get("text") and not self.items[i].get("records")]
+        if self.batch_mode==MODES[0] and any(Path(p).suffix.lower() not in OFFICE+(".pdf",) for p in paths) and package_plan(self.reader.folder,self.reader.language):
+            self.go(5)
+            self.pack_action(self.reader.language,indices)
+            return
         if not self.verify_images(paths,self.batch_mode,self.config):
             return
         self.go(1)
@@ -2006,7 +2078,7 @@ class BaseWindow(QMainWindow):
             else:
                 x.update(state="完成")
                 x["progress"]=f"{len(pages)} 页 · {len(text)} 字"+(f" · {blank} 页未识别到文字" if blank else "")
-                if (self.capture_copy if x.get("screenshot") else self.auto):
+                if self.auto or (x.get("quick") and self.capture_copy):
                     QApplication.clipboard().setText(text)
                 if self.history_on:
                     self.record(x)
@@ -2685,114 +2757,6 @@ class RecentPainter(QStyledItemDelegate):
 
 
 
-
-CAPTURE_ACTIONS=("截图识别","截图翻译","截图钉图","滚动长截图")
-CAPTURE_MODES=("read","translate","pin","scroll")
-KEY_DEFAULTS=("Ctrl+Alt+A","Ctrl+Alt+T","Ctrl+Alt+P","Ctrl+Alt+L")
-
-def canonical_key(text):
-    if not text.strip():
-        return ""
-    parts=text.upper().replace(" ","").split("+")
-    mods=parts[:-1]
-    if not mods or len(mods)!=len(set(mods)) or not set(mods)<= {"CTRL","ALT","SHIFT"} or not re.fullmatch("[A-Z0-9]",parts[-1]):
-        raise ValueError("请使用 Ctrl、Alt 或 Shift 加一个字母或数字")
-    return "+".join([m.title() for m in ("CTRL","ALT","SHIFT") if m in mods]+[parts[-1]])
-
-class CaptureKeyEdit(QLineEdit):
-    def __init__(self,key):
-        super().__init__(key)
-        self.setPlaceholderText("按下组合键，留空禁用")
-        self.setClearButtonEnabled(True)
-        self.setContextMenuPolicy(Qt.NoContextMenu)
-        self.setAcceptDrops(False)
-        self.setAttribute(Qt.WA_InputMethodEnabled,False)
-
-    def event(self,event):
-        if event.type()==QEvent.ShortcutOverride and event.key() not in (Qt.Key_Tab,Qt.Key_Backtab,Qt.Key_Escape):
-            event.accept()
-            return True
-        return super().event(event)
-
-    def keyPressEvent(self,event):
-        key=event.key()
-        if key in (Qt.Key_Backspace,Qt.Key_Delete):
-            self.clear()
-        elif key in (Qt.Key_Escape,Qt.Key_Tab,Qt.Key_Backtab,Qt.Key_Return,Qt.Key_Enter):
-            super().keyPressEvent(event)
-        elif 65<=key<=90 or 48<=key<=57:
-            mods=event.modifiers()
-            names=[name for flag,name in ((Qt.ControlModifier,"Ctrl"),(Qt.AltModifier,"Alt"),(Qt.ShiftModifier,"Shift")) if mods & flag]
-            if names and not mods & Qt.MetaModifier:
-                self.setText("+".join(names+[chr(key)]))
-
-class CaptureBindings:
-    def __init__(self,owner):
-        self.owner=owner
-        self.active={}
-        self.errors={}
-        self.api=None
-        if os.name=="nt":
-            from ctypes import wintypes
-            self.api=ctypes.WinDLL("user32",use_last_error=True)
-            self.api.RegisterHotKey.argtypes=[wintypes.HWND,ctypes.c_int,wintypes.UINT,wintypes.UINT]
-            self.api.UnregisterHotKey.argtypes=[wintypes.HWND,ctypes.c_int]
-
-    def bind(self,i,key):
-        if not self.api:
-            return "仅限 Windows"
-        flags=0x4000 | int("Alt" in key) | (2 if "Ctrl" in key else 0) | (4 if "Shift" in key else 0)
-        if self.api.RegisterHotKey(int(self.owner.winId()),824+i,flags,ord(key[-1])):
-            self.active[i]=key
-            return ""
-        code=ctypes.get_last_error()
-        return "已占用" if code==1409 else f"错误 {code}"
-
-    def release(self,i):
-        if self.api and i in self.active:
-            self.api.UnregisterHotKey(int(self.owner.winId()),824+i)
-            self.active.pop(i,None)
-
-    def apply(self,keys,enabled):
-        self.errors={}
-        wanted={}
-        if enabled:
-            for i,value in enumerate(keys):
-                try:
-                    key=canonical_key(value)
-                except ValueError:
-                    self.errors[i]="格式有误"
-                    continue
-                if not key:
-                    continue
-                if key in wanted.values():
-                    self.errors[i]="重复"
-                else:
-                    wanted[i]=key
-        for i,old in list(self.active.items()):
-            if old!=wanted.get(i):
-                self.release(i)
-        for i,key in wanted.items():
-            if i not in self.active:
-                err=self.bind(i,key)
-                if err:
-                    self.errors[i]=err
-
-    def resolve(self,keys):
-        self.apply(keys,True)
-        for i in list(self.errors):
-            letter=KEY_DEFAULTS[i][-1]
-            candidates=[prefix+letter for prefix in ("Ctrl+Alt+Shift+","Ctrl+Shift+","Ctrl+Alt+","Alt+Shift+")]
-            candidates.extend("Ctrl+Alt+Shift+"+k for k in "1234567890")
-            for k in candidates:
-                if k not in self.active.values() and not self.bind(i,k):
-                    keys[i]=k
-                    self.errors.pop(i)
-                    break
-        return keys
-
-
-
 class FloatTool(QLabel):
     def __init__(self,host,picture=None):
         super().__init__(None,Qt.Tool|Qt.FramelessWindowHint|Qt.WindowStaysOnTopHint)
@@ -2801,7 +2765,6 @@ class FloatTool(QLabel):
         self.anchor=None
         self.snapped=None
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setCursor(Qt.PointingHandCursor)
         if picture is None:
             self.setFixedSize(56,56)
@@ -2818,42 +2781,20 @@ class FloatTool(QLabel):
             self.adjustSize()
             self.setToolTip("拖动移动，双击关闭，右键复制或保存")
         area=self.screen().availableGeometry()
-        self.move(area.right()-self.width()-32,area.center().y()-self.height()//2)
+        self.move(area.right()-self.width()-22,area.center().y()-self.height()//2)
         self.sleep_timer=QTimer(self)
         self.sleep_timer.setSingleShot(True)
         self.sleep_timer.timeout.connect(self.dock)
 
-    def edge_position(self,hidden=False):
-        rect=self.screen().availableGeometry()
-        x=max(rect.left(),min(self.x(),rect.right()-self.width()+1))
-        y=max(rect.top(),min(self.y(),rect.bottom()-self.height()+1))
-        dx=self.width()-14 if hidden else 0
-        dy=self.height()-14 if hidden else 0
-        if self.snapped=="left":
-            x=rect.left()-dx
-        elif self.snapped=="right":
-            x=rect.right()-self.width()+1+dx
-        elif self.snapped=="top":
-            y=rect.top()-dy
-        elif self.snapped=="bottom":
-            y=rect.bottom()-self.height()+1+dy
-        return QPoint(x,y)
-
-    def reveal(self):
-        self.sleep_timer.stop()
-        self.clearMask()
-        self.move(self.edge_position())
-
     def dock(self):
-        if self.host.snap_ball and self.snapped and not self.underMouse() and self.anchor is None:
+        if self.snapped and not self.underMouse() and self.anchor is None:
             area=self.screen().availableGeometry()
-            dest=self.edge_position(True)
-            self.setMask(QRegion(self.rect().intersected(area.translated(-dest))))
-            self.move(dest)
+            self.move(area.left()-self.width()+11 if self.snapped=="left" else area.right()-10,self.y())
 
     def enterEvent(self,e):
         if self.snapped:
-            self.reveal()
+            area=self.screen().availableGeometry()
+            self.move(area.left() if self.snapped=="left" else area.right()-self.width()+1,self.y())
 
     def leaveEvent(self,e):
         self.sleep_timer.start(700)
@@ -2878,13 +2819,12 @@ class FloatTool(QLabel):
             area=self.screen().availableGeometry()
             self.snapped=None
             if self.host.snap_ball:
-                distances={"left":self.x()-area.left(),"right":area.right()-self.geometry().right(),
-                           "top":self.y()-area.top(),"bottom":area.bottom()-self.geometry().bottom()}
-                edge=min(distances,key=distances.get)
-                if distances[edge]<=22:
-                    self.snapped=edge
-            self.reveal()
-            if not self.dragged and not QApplication.activeModalWidget():
+                if self.x()<area.left()+18:
+                    self.snapped="left"
+                elif self.x()+self.width()>area.right()-18:
+                    self.snapped="right"
+            self.move(max(area.left(),min(self.x(),area.right()-self.width())),max(area.top(),min(self.y(),area.bottom()-self.height())))
+            if not self.dragged:
                 self.host.utility_menu(self)
             self.sleep_timer.start(800)
 
@@ -2894,8 +2834,7 @@ class FloatTool(QLabel):
 
     def contextMenuEvent(self,e):
         if self.picture is None:
-            if not QApplication.activeModalWidget():
-                self.host.utility_menu(self)
+            self.host.utility_menu(self)
         else:
             menu=QMenu(self)
             menu.addAction("复制图片",lambda:QApplication.clipboard().setPixmap(self.picture))
@@ -3046,10 +2985,7 @@ class Productivity:
         self.capture_copy=self.prefs.value("captureCopy",False,type=bool)
         self.target_lang=self.prefs.value("targetLang","自动中英互译")
         self.hotkeys=[self.prefs.value(f"hot{i}",s) for i,s in enumerate(["Ctrl+Alt+A","Ctrl+Alt+T","Ctrl+Alt+P","Ctrl+Alt+L"])]
-        self.ball_enabled=self.prefs.value("ball",False,type=bool)
-        self.bindings=CaptureBindings(self)
-        self.key_test=None
-        self.set_ball(self.ball_enabled)
+        self.set_ball(self.prefs.value("ball",False,type=bool))
         self.watch_timer=QTimer(self)
         self.watch_timer.setInterval(2500)
         self.watch_timer.timeout.connect(self.poll_folder)
@@ -3085,11 +3021,6 @@ class Productivity:
         if self.ball:
             self.ball.setWindowOpacity(self.opacity/100)
             self.ball.setVisible(on)
-            if on:
-                self.ball.reveal()
-                self.ball.raise_()
-                if self.ball.snapped:
-                    self.ball.sleep_timer.start(1000)
 
     def utility_menu(self,parent=None):
         anchor=parent if parent is not self else None
@@ -3398,7 +3329,7 @@ class Productivity:
                 selected=""
         self.translate(selected)
 
-    def translate(self,text,parent=None):
+    def translate(self,text,parent=None,direction=None):
         if self.job:
             return QMessageBox.information(parent or self,"翻译","请等待当前任务结束，或先取消当前任务。")
         d=QDialog(parent or self)
@@ -3406,7 +3337,7 @@ class Productivity:
         d.resize(790,510)
         box=layout(d,pad=18,gap=12)
         service=combo_of(["本地中英互译","AI 翻译"])
-        if self.target_lang not in (AUTO_LANG,"简体中文","英语") or not TRANSLATION_DIR.is_dir():
+        if self.target_lang not in (AUTO_LANG,"简体中文","英语"):
             service.setCurrentIndex(1)
         settings=btn("AI 设置",lambda:configure(),"soft")
         model=label("","muted")
@@ -3416,6 +3347,10 @@ class Productivity:
         target.setEditable(True)
         target.setInsertPolicy(QComboBox.NoInsert)
         target.setCurrentText(AUTO_LANG if text.strip() and self.target_lang in ("英语","简体中文") and detect_language(text)==self.target_lang else self.target_lang)
+        if direction:
+            service.setCurrentIndex(0)
+            source.setCurrentText("英语" if direction=="en_zh" else "简体中文")
+            target.setCurrentText("简体中文" if direction=="en_zh" else "英语")
         src=QPlainTextEdit()
         src.setPlainText(text)
         src.setPlaceholderText("输入或粘贴需要翻译的文字")
@@ -3609,7 +3544,7 @@ class Productivity:
     def general_settings(self):
         d,b=self.settings_box("通用与隐私")
         options=[option("保存历史、源文件路径、校对与对话进度（本机明文）",self.history_on),
-                 option("文档识别后复制原文（截图单独设置）",self.auto),option("深色模式",self.dark)]
+                 option("处理完成后自动复制原文",self.auto),option("深色模式",self.dark)]
         for o in options:
             b.addWidget(o)
         lang=combo_of(TARGETS,self.target_lang)
@@ -3655,170 +3590,79 @@ class Productivity:
             self.refresh_preferences()
             self.msg(self.ocr_mode+"  ·  "+self.language)
         folder=self.reader.folder
-        if code!="ch" and not all((folder/f"{code}_PP-OCRv4_rec_infer"/n).is_file() for n in MODEL_FILES):
-            if QMessageBox.question(self,"下载语言模型",f"从 PaddleOCR 下载{lang.currentText()}模型至\n{folder}？") == QMessageBox.Yes:
-                self.start(lambda tick:download_language(folder,code,tick),apply_language)
-        else:
-            apply_language(None,"")
-
+        if mode.currentIndex()!=1 and package_plan(folder,code):
+            self.go(5)
+            self.pack_action(code)
+            return
+        apply_language(None,"")
 
     def capture_options(self):
         d,b=self.settings_box("截图与快捷键")
-        d.setMinimumWidth(510)
-        b.setSpacing(9)
-        ball=option("显示桌面悬浮球",self.ball_enabled)
+        ball=option("显示桌面悬浮球",bool(self.ball and self.ball.isVisible()))
         snap=option("贴边隐藏",self.snap_ball)
         copy=option("截图识别后复制文字",self.capture_copy)
-        hot=option("全局快捷键",self.hot)
-        b.addLayout(line(ball,None,snap))
+        hot=option("启用全局快捷键",self.hot)
+        b.addLayout(line(ball,snap))
         opacity=QSlider(Qt.Horizontal)
         opacity.setRange(25,100)
         opacity.setValue(self.opacity)
         val=label(str(self.opacity)+"%")
-        val.setMinimumWidth(45)
-        b.addLayout(line(label("不透明度"),opacity,val))
-        b.addWidget(label("拖到屏幕边缘后移开鼠标，悬浮球将自动收起。","muted"))
-        b.addWidget(copy)
-        sep=QFrame()
-        sep.setObjectName("divider")
-        sep.setFixedHeight(1)
-        b.addWidget(sep)
-        repair=btn("一键解决冲突",lambda:refresh(True),"soft")
-        reset=btn("恢复默认",lambda:defaults(),"compact")
-        b.addLayout(line(hot,None,reset,repair))
-        grid=QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(7)
-        b.addLayout(grid)
+        opacity.valueChanged.connect(lambda x:val.setText(f"{x}%"))
+        b.addLayout(line(label("悬浮球不透明度"),opacity,val))
+        b.addLayout(line(copy,hot))
         fields=[]
-        states=[]
-        for i,(title,key) in enumerate(zip(CAPTURE_ACTIONS,self.hotkeys)):
-            field=CaptureKeyEdit(key)
-            status=label("","muted")
-            status.setMinimumWidth(80)
-            grid.addWidget(label(title),i,0)
-            grid.addWidget(field,i,1)
-            grid.addWidget(status,i,2)
-            fields.append(field)
-            states.append(status)
-        grid.setColumnStretch(1,1)
-        b.addWidget(label("选中输入框直接按组合键，退格清除。支持 Ctrl / Alt / Shift 加字母或数字。","muted"))
-        note=label("","muted")
-        note.setWordWrap(True)
-        note.setMinimumHeight(36)
-        b.addWidget(note)
-        save=btn("保存",d.accept,"primary")
-        b.addLayout(line(None,btn("取消",d.reject),save))
-        oldpos=self.ball.pos() if self.ball else None
-        oldedge=self.ball.snapped if self.ball else None
-        def preview(*_):
-            val.setText(str(opacity.value())+"%")
-            snap.setEnabled(ball.isChecked())
-            opacity.setEnabled(ball.isChecked())
-            self.snap_ball=snap.isChecked()
-            self.set_ball(ball.isChecked())
-            if self.ball:
-                self.ball.setWindowOpacity(opacity.value()/100)
-                if not self.snap_ball:
-                    self.ball.reveal()
-                    self.ball.snapped=None
-                if ball.isChecked():
-                    self.ball.raise_()
-        def update_fields(keys):
-            for field,key in zip(fields,keys):
-                with QSignalBlocker(field):
-                    field.setText(key)
-        def defaults():
-            update_fields(KEY_DEFAULTS)
-            refresh()
-        def refresh(fix=False):
-            on=hot.isChecked()
-            keys=[w.text() for w in fields]
-            if fix and on:
-                update_fields(self.bindings.resolve(keys))
-            else:
-                self.bindings.apply(keys,on)
-            errors=self.bindings.errors
-            for i,w in enumerate(fields):
-                w.setEnabled(on)
-                states[i].setText(errors.get(i,"已注册" if i in self.bindings.active else "已关闭" if not on else "未设置"))
-                color=("#ed7676" if self.dark else "#c33939") if i in errors else ("#55cfab" if self.dark else "#088568") if i in self.bindings.active else self.muted
-                states[i].setStyleSheet(f"color:{color};font-weight:600;")
-            repair.setEnabled(bool(errors))
-            reset.setEnabled(on)
-            if errors:
-                note.setText("部分按键被占用或重复。点击「一键解决冲突」替换，或手动换键。保存后只有已注册项生效。")
-            elif on and self.bindings.active:
-                note.setText("按快捷键可在这里测试。保存并关闭设置后，快捷键会启动截图。")
-            elif on:
-                note.setText("尚未设置快捷键。可点击「恢复默认」重新配置。")
-            else:
-                note.setText("快捷键已关闭。仍可从侧栏、托盘或悬浮球截图。")
-        def test_key(i):
-            focus=d.focusWidget()
-            if focus in fields and focus is not fields[i]:
-                note.setText("该组合已分配给「"+CAPTURE_ACTIONS[i]+"」，请先清除原组合。")
-            else:
-                note.setText("测试成功　"+CAPTURE_ACTIONS[i]+"　"+fields[i].text())
-        self.key_test=test_key
-        for w in fields:
-            w.textChanged.connect(lambda _:refresh())
-        hot.toggled.connect(lambda _:refresh())
-        ball.toggled.connect(preview)
-        snap.toggled.connect(preview)
-        opacity.valueChanged.connect(preview)
-        preview()
-        refresh()
-        try:
-            accepted=d.exec()
-        finally:
-            self.key_test=None
-        if accepted:
-            self.hotkeys=[w.text() for w in fields]
-            self.hot=hot.isChecked() and any(self.hotkeys)
-            self.opacity=opacity.value()
-            self.ball_enabled=ball.isChecked()
-            self.capture_copy=copy.isChecked()
-            for i,k in enumerate(self.hotkeys):
-                self.prefs.setValue(f"hot{i}",k)
-            for k,v in dict(opacity=self.opacity,hot=bool(self.hot),snapBall=self.snap_ball,captureCopy=self.capture_copy,ball=self.ball_enabled).items():
-                self.prefs.setValue(k,v)
-            self.prefs.sync()
-            if self.prefs.status()!=QSettings.NoError:
-                QMessageBox.warning(self,"设置未写入","本次修改仅在当前运行期间生效，请检查设置存储权限。")
+        for title,key in zip(["截图识别","截图翻译","截图钉图","滚动长截图"],self.hotkeys):
+            w=QLineEdit(key)
+            b.addLayout(line(label(title),w))
+            fields.append(w)
+        b.addWidget(label("使用 Ctrl / Alt / Shift 与字母或数字组合，留空禁用。","muted"))
+        b.addLayout(line(None,btn("取消",d.reject),btn("保存",d.accept,"primary")))
+        while d.exec():
+            keys=[w.text().strip().replace(" ","").upper() for w in fields]
+            used=list(filter(None,keys))
+            if len(set(used))==len(used) and all(re.fullmatch(r"(?:(?:CTRL|ALT|SHIFT)\+)+[A-Z0-9]",k) for k in used):
+                break
+            QMessageBox.warning(d,"快捷键无效","请使用不同的组合，如 Ctrl+Alt+A。")
+
         else:
-            self.snap_ball=self.prefs.value("snapBall",True,type=bool)
-            if self.ball and oldpos is not None:
-                self.ball.move(oldpos)
-                self.ball.snapped=oldedge
-        self.set_ball(self.ball_enabled)
+            return
+        self.hotkeys=keys
+        self.opacity=opacity.value()
+        self.hot=hot.isChecked()
+        self.snap_ball=snap.isChecked()
+        self.capture_copy=copy.isChecked()
+        for i,k in enumerate(keys):
+            self.prefs.setValue(f"hot{i}",k)
+        for k,v in dict(opacity=self.opacity,hot=self.hot,snapBall=self.snap_ball,captureCopy=self.capture_copy,ball=ball.isChecked()).items():
+            self.prefs.setValue(k,v)
+        self.set_ball(ball.isChecked())
+        if self.ball and not self.snap_ball:
+            self.ball.enterEvent(None)
+            self.ball.snapped=None
         self.register()
         self.refresh_preferences()
-        d.deleteLater()
 
     def register(self):
-        self.bindings.apply(self.hotkeys,self.hot)
-        if self.bindings.errors:
-            reason="、".join(self.hotkeys[i] for i in self.bindings.errors)
-            self.msg("快捷键注册失败 "+reason+"，请在截图设置中解决冲突")
-            if self.tray.isVisible():
-                self.tray.showMessage("部分截图快捷键未生效",reason+"，请到「截图与快捷键」点击一键解决冲突。")
+        if os.name!="nt":
+            return
+        user=ctypes.windll.user32
+        for i in range(4):
+            user.UnregisterHotKey(int(self.winId()),824+i)
+        for i,k in enumerate(self.hotkeys):
+            if self.hot and k:
+                bits=0x4000 | int("ALT" in k.upper()) | (2 if "CTRL" in k.upper() else 0) | (4 if "SHIFT" in k.upper() else 0)
+                if not user.RegisterHotKey(int(self.winId()),824+i,bits,ord(k[-1].upper())):
+                    self.msg(k+" 已被占用，请更换快捷键")
 
     def nativeEvent(self,event,msg):
-        if os.name=="nt" and hasattr(self,"bindings"):
+        if os.name=="nt":
             from ctypes.wintypes import MSG
             m=MSG.from_address(int(msg))
             if m.message==0x312 and 824<=m.wParam<828:
-                i=m.wParam-824
-                if i in self.bindings.active:
-                    if self.key_test:
-                        self.key_test(i)
-                    else:
-                        QTimer.singleShot(0,lambda:self.capture_as(CAPTURE_MODES[i]))
+                mode=["read","translate","pin","scroll"][m.wParam-824]
+                QTimer.singleShot(0,lambda:self.capture_as(mode))
                 return True,0
         return QMainWindow.nativeEvent(self,event,msg)
-
-
 
     def capture(self):
         self.capture_as("read")
@@ -3826,13 +3670,7 @@ class Productivity:
     def capture_as(self,mode):
         if getattr(self,"capturing",False) and self.scroll_timer.isActive():
             return self.end_capture(False)
-        if getattr(self,"capturing",False):
-            return
-        if self.job or QApplication.activeModalWidget():
-            reason="请先等待当前任务完成" if self.job else "请先关闭打开的对话框"
-            self.msg(reason)
-            if self.tray.isVisible():
-                self.tray.showMessage("暂时无法截图",reason)
+        if self.job or QApplication.activeModalWidget() or getattr(self,"capturing",False):
             return
         if mode=="scroll":
             count,ok=QInputDialog.getInt(self,"滚动长截图","框选后每 2 秒采集一次，请向下滚动并保留重叠区域。\n再次按截图快捷键可取消。只框选正文。共采集几屏？",4,2,18)
@@ -3850,10 +3688,7 @@ class Productivity:
     def grab_area(self):
         screen=QGuiApplication.screenAt(QCursor.pos()) or self.screen()
         area=Capture(screen)
-        if area.pic.isNull():
-            self.end_capture(False)
-            return QMessageBox.warning(self,"无法截图","当前屏幕无法采集，请检查桌面权限。")
-        if not area.exec():
+        if area.pic.isNull() or not area.exec():
             return self.end_capture(False)
         if self.capture_mode=="pin":
             pin=FloatTool(self,area.result_pic)
@@ -3896,7 +3731,8 @@ class Productivity:
         self.capturing=False
         if restore:
             self.restore()
-        self.set_ball(self.ball_enabled)
+        if self.ball and self.prefs.value("ball",False,type=bool):
+            self.ball.show()
         frames,self.pending_frames=self.pending_frames,[]
         if not ok:
             return
@@ -3916,7 +3752,7 @@ class Productivity:
                 top=end
             parts[0].save(path,save_all=True,append_images=parts[1:],compression="tiff_lzw")
             self.add([str(path)])
-            self.current().update(quick=True,screenshot=True,translate=self.capture_mode=="translate")
+            self.current().update(quick=True,translate=self.capture_mode=="translate")
             self.begin([self.idx])
         except Exception as e:
             QMessageBox.warning(self,"截图失败",str(e))
@@ -4155,7 +3991,7 @@ class Window(Productivity,BaseWindow):
             ("AI设置","服务商、模型、密钥与设备",self.settings),
             ("截图与快捷键","悬浮球、透明度与快捷键",self.capture_options),
             ("文件夹监控","自动识别、分类与通知",self.watch_settings),
-            ("模型管理","安装与切换本地模型",lambda:self.go(5)),
+            ("模型管理","下载 OCR 和离线翻译模型",lambda:self.go(5)),
             ("历史记录","恢复文档与校对进度",self.history),
             ("关于作者","作者信息与网站",self.about_author)]
         grid=QGridLayout()
@@ -4188,19 +4024,15 @@ class Window(Productivity,BaseWindow):
     def refresh_preferences(self):
         self.mode_button.setText(getattr(self,"ocr_mode","本地 OCR")+" ▾")
         status=self.setting_status
-        status["模型管理"].setText("本地模型就绪" if model_ok(self.reader.folder) else "待配置")
+        ready=not package_plan(self.reader.folder,getattr(self.reader,"language","ch"))
+        langs=sum(not package_plan(self.reader.folder,k) for k in ("en_zh","zh_en"))
+        status["模型管理"].setText(("OCR 已就绪" if ready else "OCR 待安装")+f"  ·  翻译 {langs}/2")
         status["历史记录"].setText("记录已开启" if self.history_on else "隐私模式")
         status["AI设置"].setText(self.config[0]+"  ·  "+self.device)
         status["关于作者"].setText("阿幸")
         status["识别设置"].setText(getattr(self,"ocr_mode","本地 OCR")+" · "+getattr(self,"language","中文"))
         status["通用与隐私"].setText("深色模式" if self.dark else "浅色模式")
-        bindings=getattr(self,"bindings",None)
-        state="全局快捷键已关闭"
-        if self.hot and bindings:
-            state=f"{len(bindings.active)} 个已注册"
-            if bindings.errors:
-                state+=f" · {len(bindings.errors)} 个冲突"
-        status["截图与快捷键"].setText(state)
+        status["截图与快捷键"].setText("全局快捷键已开启" if self.hot else "全局快捷键已关闭")
         status["文件夹监控"].setText("监控中" if getattr(self,"watch_active",False) else "已关闭")
 
     def about_author(self):
@@ -4314,7 +4146,7 @@ class Window(Productivity,BaseWindow):
 
     def fill_recent(self,*args):
         self.recent.clear()
-        self.engine_state.setText("●  本地模型就绪" if model_ok(self.reader.folder) else "本地模型待配置")
+        self.engine_state.setText("●  本地模型就绪" if not package_plan(self.reader.folder,getattr(self.reader,"language","ch")) else "请到模型管理安装 OCR")
         which=self.task_filter.currentIndex() if self.dark else 0
         self.recent_heading.setText(f"处理队列   ·   {len(self.items)}" if self.dark else "最近处理")
         for i in reversed(range(len(self.items))):
@@ -5029,45 +4861,119 @@ class Window(Productivity,BaseWindow):
         self.start(work,done)
         self.job.signals.progress.connect(self.pdf_note.setText,Qt.QueuedConnection)
 
-    def build_models(self):
-        box=layout(self.models,pad=24,gap=16)
-        box.addLayout(line(btn("‹  返回设置",lambda:self.go(4),"soft"),label("模型管理","big"),None))
-        inner=panel(box)
-        inner.addWidget(label("PaddleOCR  ·  本地推理","heading"))
-        self.model_info=label("","muted")
-        self.model_info.setWordWrap(True)
-        self.model_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        inner.addWidget(self.model_info)
-        self.model_rows=QListWidget()
-        inner.addWidget(self.model_rows,1)
-        inner.addWidget(label("请选择包含检测、识别和方向分类三个子目录的可信 PP-OCRv4 模型包。","muted"))
-        inner.addLayout(line(btn("下载官方模型",self.download),btn("恢复默认",lambda:self.switch_model(BASE/"models")),btn("释放模型",self.release_model),
-                             None,btn("切换模型目录",self.switch_model,"primary")))
 
-    def download(self):
-        if self.job:
-            return QMessageBox.information(self,"等待任务结束","请稍后重试")
-        if QMessageBox.question(self,"下载模型","从 PaddleOCR 官方服务器下载三个本地模型并切换？原有模型会保留。")!=QMessageBox.Yes:
-            return
-        def finished(folder,err):
-            if err:
-                self.model_info.setText(err)
+    def build_models(self):
+        box=layout(self.models,pad=20,gap=10)
+        box.addLayout(line(btn("‹  设置",lambda:self.go(4),"soft"),label("模型管理","big"),None,btn("刷新",self.model_status)))
+        self.pack_rows={}
+        self.download_running=False
+        for title,desc,codes in [
+            ("文字识别","PaddleOCR  ·  其他语言共用基础检测与方向模型",("ch","en","japan","korean")),
+            ("离线翻译","Argos Translate  ·  两个翻译方向可分别下载",("en_zh","zh_en"))]:
+            card=panel(box)
+            box.setStretch(box.count()-1,0)
+            card.setContentsMargins(15,11,15,11)
+            card.setSpacing(6)
+            card.addLayout(line(label(title,"heading"),label(desc,"muted"),None))
+            for code in codes:
+                state=label("","muted")
+                detail=label("","muted")
+                action=btn("",lambda c=code:self.pack_action(c),"soft")
+                action.setFixedSize(110,33)
+                self.pack_rows[code]=(state,detail,action)
+                name=label(PACK_NAMES[code])
+                name.setMinimumWidth(155)
+                state.setMinimumWidth(98)
+                card.addLayout(line(name,state,None,detail,action))
+            if codes[0]=="ch":
+                card.addLayout(line(btn("打开目录",lambda:self.open_models(self.reader.folder),"compact"),
+                                    btn("切换目录",self.switch_model,"compact"),btn("恢复默认",lambda:self.switch_model(APP_DIR/"models"),"compact"),
+                                    None,btn("释放模型",self.release_model,"compact")))
             else:
-                self.switch_model(folder)
-        self.start(lambda tick:download_models(self.storage/"models",tick),finished)
+                card.addLayout(line(btn("打开目录",lambda:self.open_models(TRANSLATION_DIR),"compact"),None,
+                                    btn("翻译设置",self.general_settings,"compact")))
+        self.model_info=label("下载前会列出所需组件和大小，仅安装缺少的文件。","muted")
+        self.model_info.setWordWrap(True)
+        self.model_info.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Preferred)
+        self.model_cancel=btn("取消下载",self.cancel,"compact")
+        self.model_cancel.hide()
+        box.addLayout(line(self.model_info,self.model_cancel))
+        box.addStretch()
+
+    def open_models(self,folder):
+        try:
+            folder.mkdir(exist_ok=True,parents=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        except OSError as e:
+            QMessageBox.warning(self,"无法打开目录",str(e))
+
+    def pack_action(self,code,resume=None):
+        if self.job:
+            return QMessageBox.information(self,"任务进行中","请等待当前任务完成或先取消任务。")
+        folder=self.reader.folder
+        plan=package_plan(folder,code)
+        if not plan:
+            if code in LANG_PACK:
+                self.language=next(k for k,v in LANGUAGES.items() if v==code)
+                self.prefs.setValue("language",self.language)
+                self.release_model()
+                self.model_info.setText("已切换到 "+self.language)
+                self.refresh_preferences()
+            else:
+                self.translate("",direction=code)
+            return
+        destination=folder if code in LANG_PACK else TRANSLATION_DIR
+        content=[]
+        for group,items in (("运行组件",WHEELS),("模型",CATALOG)):
+            selected=[x for x in plan if x in items]
+            if selected:
+                content.append(group+"  ·  "+f"{sum(items[x][1] for x in selected)/1048576:.1f} MB\n"+"、".join(selected))
+        body="\n\n".join(content)+f"\n\n模型目录\n{destination}\n\n来源为 "+("PaddleOCR" if code in LANG_PACK else "Argos")+" 官方模型站"
+        if any(x in WHEELS for x in plan):
+            body+="和 PyPI。运行组件仅安装到本程序运行库"
+        body+="。校验通过后安装，是否继续？"
+        if QMessageBox.question(self,"下载 "+PACK_NAMES[code],body,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+            return
+        self.reader.close()
+        snapshot=[(i,self.items[i]) for i in (resume or [])]
+        self.download_running=True
+        self.model_cancel.show()
+        self.model_status()
+        def finished(_,err):
+            self.download_running=False
+            self.model_cancel.hide()
+            self.model_status()
+            self.refresh_preferences()
+            self.fill_recent()
+            info=err or PACK_NAMES[code]+" 已就绪"+("，点击「使用」切换语言。" if code in LANG_PACK and code!=self.reader.language else "。")
+            self.model_info.setText(self.fontMetrics().elidedText(info,Qt.ElideMiddle,640))
+            self.model_info.setToolTip(info)
+            if not err and resume and all(i<len(self.items) and self.items[i] is original for i,original in snapshot):
+                self.begin(resume)
+            if err and err!="已取消":
+                QMessageBox.warning(self,"下载未完成",err+"\n已安装的组件会保留，下次会从缺少的组件继续。")
+        self.start(lambda tick:install_packages(folder,plan,tick),finished)
         self.job.signals.progress.connect(self.model_info.setText,Qt.QueuedConnection)
 
     def model_status(self):
-        self.model_info.setText(f"{self.reader.folder}\n\n设备  {self.device}     "+("已加载 "+str(self.reader.device) if self.reader.engine is not None else "按需加载"))
-        self.model_rows.clear()
-        paths=model_paths(self.reader.folder)
-        code=getattr(self.reader,"language","ch")
-        if code!="ch":
-            paths[1]=Path(self.reader.folder)/f"{code}_PP-OCRv4_rec_infer"
-        for title,p in zip(("文字检测","文字识别","方向分类"),paths):
-            ready=all((p/name).is_file() for name in MODEL_FILES)
-            size=sum(f.stat().st_size for f in p.glob("inference.*") if f.is_file())
-            self.model_rows.addItem(f"{title}　 {p.name}　 {size/1048576:.1f} MB　"+("文件齐全" if ready else "文件缺失"))
+        for code,(state,detail,action) in self.pack_rows.items():
+            plan=package_plan(self.reader.folder,code)
+            active=code==getattr(self.reader,"language","ch")
+            folder=self.reader.folder if code in LANG_PACK else TRANSLATION_DIR
+            if plan:
+                size=sum((WHEELS if x in WHEELS else CATALOG)[x][1] for x in plan)
+                state.setText("缺少组件" if all(x in WHEELS for x in plan) else "未安装")
+                detail.setText(f"需下载 {size/1048576:.1f} MB")
+                action.setText("下载")
+            else:
+                state.setText("使用中" if active else "已安装")
+                detail.setText("离线可用")
+                action.setText("当前语言" if active else "使用" if code in LANG_PACK else "打开翻译")
+            state.setStyleSheet("color:"+ (self.muted if plan else "#139e81")+";")
+            action.setEnabled(not self.download_running and (bool(plan) or not active))
+            action.setToolTip(str(folder))
+
+
 
     def release_model(self):
         if not self.job:
@@ -5091,7 +4997,7 @@ class Window(Productivity,BaseWindow):
                 self.msg("新目录未安装该语言，已切换为中文")
             self.reader.verified_vision=set()
             self.reader.language=LANGUAGES[self.language]
-            self.prefs.setValue("models",str(path))
+            self.prefs.setValue("portableModels/"+hashlib.sha256(str(APP_DIR).encode()).hexdigest(),str(path))
             self.model_status()
         elif path:
             QMessageBox.warning(self,"模型目录不完整","未找到三个兼容的推理模型，原设置不变。")
@@ -5103,6 +5009,16 @@ if __name__=="__main__":
     app.setStyle("Fusion")
     win=Window()
     win.show()
+    if os.environ.get("AXING_APP_EXE") and not (BASE/"ready").exists():
+        banner=QLabel("首次启动，正在后台准备 OCR 组件。可以先添加文件。")
+        win.statusBar().addWidget(banner)
+        watch=QTimer(win)
+        def check_ready():
+            if (BASE/"ready").exists():
+                watch.stop()
+                win.statusBar().hide()
+        watch.timeout.connect(check_ready)
+        watch.start(300)
     if len(sys.argv)>1:
         win.add(sys.argv[1:])
     sys.exit(app.exec())
